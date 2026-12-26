@@ -38,10 +38,12 @@ KEY_TITLE = "practice runner (read only)"
 
 def gh(*words: str, stdin: str | None = None) -> str:
   """Runs the GitHub command line. A failure never shows what was sent."""
-  done = subprocess.run([shutil.which("gh") or "gh", *words], input=stdin, capture_output=True, text=True, encoding="utf-8")
+  # As bytes: Windows would turn the line ends of a key into its own, and ssh
+  # could no longer read it.
+  done = subprocess.run([shutil.which("gh") or "gh", *words], input=stdin and stdin.encode(), capture_output=True)
   if done.returncode:
-    raise SystemExit(f"stopped: `gh {' '.join(words[:3])}` failed: {done.stderr.strip()[:300]}")
-  return done.stdout
+    raise SystemExit(f"stopped: `gh {' '.join(words[:3])}` failed: {done.stderr.decode('utf-8', 'replace').strip()[:300]}")
+  return done.stdout.decode("utf-8")
 
 
 def read_env(path: pathlib.Path) -> dict[str, str]:
