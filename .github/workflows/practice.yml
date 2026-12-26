@@ -1,0 +1,175 @@
+# One GitHub job per task and run. Nothing about a task reaches this log or an
+# unencrypted file: see README.md.
+name: practice run
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: run the entry, judge finished runs again, or only the kit's own check of the entry
+        type: choice
+        options: [run, judge, check]
+        default: run
+      tasks:
+        description: first (three to start with), plain, apps, all, or task ids separated by commas
+        default: first
+      profile:
+        description: profile in config.yaml
+        type: choice
+        options: [haiku, deepseek, flash, hydrogen, final, hydrogen-flex, final-flex]
+        default: haiku
+      runs:
+        description: runs per task
+        default: "1"
+      switches:
+        description: "on top of the profile's own, for example: HARNESS_TRACE=1 HARNESS_SWEEP=0"
+        default: HARNESS_TRACE=1
+      entry_ref:
+        description: branch, tag or commit of the entry
+        default: main
+      parallel:
+        description: jobs at the same time
+        default: "4"
+      agent_minutes:
+        description: time limit of the agent (the whole job has 360)
+        default: "250"
+      tag:
+        description: "judge only: a new tag judges the same runs once more"
+        default: "1"
+      again:
+        description: repeat finished runs too
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read # to list and fetch earlier results
+
+concurrency:
+  # Two at once could both start the same task. A check starts none.
+  group: ${{ inputs.mode == 'check' && 'kit-check' || 'practice-run' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Inputs reach the shell as variables only, never as part of a command.
+  MODE: ${{ inputs.mode }}
+  PROFILE: ${{ inputs.profile }}
+  SWITCHES: ${{ inputs.switches }}
+  AGENT_MINUTES: ${{ inputs.agent_minutes }}
+  TAG: ${{ inputs.tag }}
+  AGAIN: ${{ inputs.again && '--again' || '' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      entry: ${{ steps.entry.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: entry
+        with:
+          repository: ${{ vars.ENTRY_REPO }}
+          ref: ${{ inputs.entry_ref }}
+          ssh-key: ${{ secrets.ENTRY_KEY }}
+          path: entry
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.26
+          enable-cache: false
+      - name: Find what is not finished yet
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASKS: ${{ inputs.tasks }}
+          RUNS: ${{ inputs.runs }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(.expired | not) | .name' > have.txt
+          # shellcheck disable=SC2086 # AGAIN is one flag or nothing
+          uv run run.py plan --entry entry --mode "$MODE" --tasks "$TASKS" --profile "$PROFILE" \
+            --runs "$RUNS" --set "$SWITCHES" --agent-minutes "$AGENT_MINUTES" --tag "$TAG" \
+            --have have.txt $AGAIN | tail -n 1 >> "$GITHUB_OUTPUT"
+
+  task:
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
+    name: ${{ matrix.job.task }} r${{ matrix.job.run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.parallel) }}
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - name: Make room for Docker images
+        run: |
+          free() { df --output=avail -B1G "$1" 2>/dev/null | tail -n 1 | tr -d ' '; }
+          echo "before: $(free /) GB on /, $(free /mnt) GB on /mnt"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/* /opt/microsoft /opt/google \
+            /usr/local/share/chromium /usr/local/share/powershell /usr/local/share/boost /usr/lib/jvm
+          sudo docker system prune --all --force > /dev/null
+          if mountpoint -q /mnt && [ "$(free /mnt)" -gt "$(free /)" ]; then
+            sudo systemctl stop docker.socket docker containerd
+            for part in docker containerd; do
+              sudo mkdir -p "/mnt/$part" "/var/lib/$part"
+              sudo mount --bind "/mnt/$part" "/var/lib/$part"
+            done
+            sudo systemctl start containerd docker
+          fi
+          docker version --format 'Docker {{.Server.Version}}'
+          echo "after: $(free /) GB on /, $(free /var/lib/docker) GB for Docker"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.ENTRY_REPO }}
+          ref: ${{ needs.plan.outputs.entry }} # the same code for all, hours later too
+          fetch-depth: 0 # the kit's check measures the whole history
+          ssh-key: ${{ secrets.ENTRY_KEY }}
+          path: entry
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.11.26
+          enable-cache: false
+      - name: Fetch the run to judge again
+        if: inputs.mode == 'judge'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ matrix.job.source }}
+        run: gh run download --repo "$GITHUB_REPOSITORY" --name "$SOURCE" --dir results
+      - name: Run the task
+        id: run
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # Only the key that the chosen profile and its judge use.
+          ANTHROPIC_API_KEY: ${{ inputs.profile == 'haiku' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.profile != 'haiku' && secrets.OPENROUTER_API_KEY || '' }}
+          RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
+          TASK: ${{ matrix.job.task }}
+          RUN: ${{ matrix.job.run }}
+        run: |
+          # The deadline leaves time to encrypt and upload within the six hours.
+          uv run run.py "$MODE" --entry entry --tasks "$TASK" --only-run "$RUN" --profile "$PROFILE" \
+            --set "$SWITCHES" --agent-minutes "$AGENT_MINUTES" --tag "$TAG" --deadline-minutes 335 --again
+      - name: Save the encrypted result
+        if: always() && steps.run.outputs.artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.run.outputs.artifact }}
+          path: results/${{ steps.run.outputs.artifact }}.tgz.gpg
+          if-no-files-found: error
+          compression-level: 0 # encrypted data does not shrink
+          retention-days: 60

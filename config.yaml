@@ -1,0 +1,152 @@
+# Everything a run depends on. Nothing here is secret: keys come from the
+# environment, under the names given as `key`.
+
+pins:
+  kit_url: https://github.com/google-research/ple
+  kit: 40357c967e22240509792623c54ffd4a61e044d3
+  tasks: a10b6d1b56534e2b029615b9df903e13d0a20ad7 # commit of the dataset
+  harbor: 0.20.0 # both versions are the kit's own pins
+  litellm: 1.90.0
+  packages_until: "2026-12-26" # uv takes no package published later
+
+agent_minutes: 360 # the competition's limit; the GitHub workflow passes a shorter one
+disk_gb: {plain: 15, apps: 45} # estimates; the README says what is known
+
+# Where to start: a task of plain checks, one graded by the judge, one design.
+first: [data-center-site-model, fire-test-validation-memo, roof-deck-design]
+
+# Tasks whose image carries office applications, about 17 GB each.
+apps:
+  - backfeed-energization-reply
+  - emergency-spillway-check
+  - engineers-estimate-check
+  - fill-compaction-acceptance
+  - fire-solve-convergence
+  - footing-settlement-verification
+  - les-mesh-resolution
+  - permission-to-operate-memo
+  - pre-application-capacity-response
+  - shoring-design-verification
+  - solar-supplemental-review
+  - solar-witness-test-package
+
+# A profile is one way to run the entry.
+#   model_api: what the run's copy of submission.yaml says, so that the harness
+#     and the kit's records name the model that really ran
+#   model: the LiteLLM route to that model: anthropic/..., openrouter/...,
+#     vertex_ai/..., gemini/...
+#   price: US$ per million tokens, the highest among the hosts allowed. The cap
+#     counts with it, and OpenRouter refuses a dearer host. Other routes report
+#     no cost of their own, so give them `cached` too, and Claude `cache_write`.
+#   price_long: the same for prompts `over` so many tokens, cached ones included
+#   efforts: the reasoning levels the model knows. Another level goes out as the
+#     nearest of them, the lower one of two, and the results say so.
+#   cap_usd: the most one task run may cost, harness and judge together, repeated
+#     attempts included. A call that could pass it is not sent.
+#   credit: what the account holds, US$. More runs at once than it can pay for,
+#     each at its cap, are refused. Lower it by what earlier runs have cost.
+#   largest_call: a longer prompt of the entry is sent back, to be shortened
+#   switches: of the entry, for this model. --set can change each.
+#   data_terms: what the provider may do with prompts; needed except for OpenRouter
+#   judge: who grades the runs of this profile, in place of the judge below
+# Prices, levels and hosts: OpenRouter's public lists on 2026-12-26.
+profiles:
+  haiku: # platform.claude.com/docs, 2026-12-26: pricing, prompt caching, preserved thinking
+    # The kit would hand `anthropic/...` the key itself and go around our proxy.
+    model_api: openai-compatible/claude-haiku-5-5
+    model: anthropic/claude-haiku-5-5
+    key: ANTHROPIC_API_KEY
+    price: &haiku {input: 0.1, output: 0.5, cache_write: 0.125, cached: 0.01}
+    price_long: &haiku_long {over: 100000, input: 0.5, output: 2.5, cache_write: 0.625, cached: 0.05}
+    efforts: [low, medium, high, xhigh, max]
+    largest_call: 98000
+    switches: REASONING_EFFORT=high COMPACT_AT_TOKENS=80000 HARNESS_TOKEN_BUDGET=25000000
+    cap_usd: 0.4
+    credit: 3
+    data_terms: &anthropic Anthropic's commercial terms, no training on API data without permission
+    judge: # the same model, for want of the kit's own; every record names it
+      serves: claude-haiku-5-5
+      model: anthropic/claude-haiku-5-5
+      key: ANTHROPIC_API_KEY
+      price: *haiku
+      price_long: *haiku_long
+      data_terms: *anthropic
+      keep_usd: 0.1
+  deepseek: # cheap, for development; not a model the competition accepts
+    model_api: openai-compatible/deepseek-v4.1-flash-1214 # the version for agents
+    model: openrouter/deepseek/deepseek-v4.1-flash-1214
+    key: OPENROUTER_API_KEY
+    price: {input: 0.15, output: 0.6}
+    efforts: [none, low, high, max]
+    cap_usd: 2.5
+    extra_body:
+      service_tier: default # an open-weight model could go to flex or priority hosts
+      provider:
+        # Most input is cached, and a cache lives at one host: so always the same
+        # first host. In / out / cached: deepinfra 0.098/0.294/0.0029,
+        # river 0.12/0.48/0.0024, coreweave 0.15/0.6/0.003.
+        order: [deepinfra/fp8, river, coreweave/fp8]
+        only: [deepinfra/fp8, river, coreweave/fp8]
+        zdr: true
+        data_collection: deny
+  flash:
+    model_api: google-cloud/gemini-3.8-flash
+    model: openrouter/google/gemini-3.8-flash
+    key: OPENROUTER_API_KEY
+    price: {input: 1.5, output: 7.5} # half of it until 31 December 2026, an offer
+    efforts: [low, medium, high]
+    cap_usd: 5
+    extra_body: &vertex # Google Vertex only: the backend the competition uses
+      provider: {only: [google-vertex], zdr: true, data_collection: deny}
+  hydrogen:
+    model_api: google-cloud/gemini-4-hydrogen
+    model: openrouter/google/gemini-4-hydrogen
+    key: OPENROUTER_API_KEY
+    price: {input: 1.5, output: 7.5}
+    efforts: [low, medium, high, xhigh]
+    cap_usd: 8
+    extra_body: *vertex
+  final:
+    model_api: google-cloud/gemini-4-neon
+    model: openrouter/google/gemini-4-neon
+    key: OPENROUTER_API_KEY
+    price: {input: 3, output: 15}
+    efforts: [low, medium, high, xhigh]
+    cap_usd: 15
+    declared: true # refuse to start unless the entry itself declares this model
+    extra_body: *vertex
+  # Half price, but only at Google AI Studio, which keeps prompts for 55 days (no
+  # training), and only when it has room: Google aims at 1 to 15 minutes a call.
+  hydrogen-flex:
+    model_api: google-cloud/gemini-4-hydrogen
+    model: openrouter/google/gemini-4-hydrogen
+    key: OPENROUTER_API_KEY
+    price: {input: 0.75, output: 3.75}
+    efforts: [low, medium, high, xhigh]
+    cap_usd: 4
+    extra_body: &flex
+      service_tier: flex
+      provider: {only: [google-ai-studio/flex], data_collection: deny}
+  final-flex:
+    model_api: google-cloud/gemini-4-neon
+    model: openrouter/google/gemini-4-neon
+    key: OPENROUTER_API_KEY
+    price: {input: 1.5, output: 7.5}
+    efforts: [low, medium, high, xhigh]
+    cap_usd: 7.5
+    declared: true
+    extra_body: *flex
+
+# US$ for one `run.py check`, the kit's own check of the entry. The model that the
+# entry declares cannot be reached from here, so the profile's model answers
+# under its name: a smoke test of the code, never a result.
+check_cap_usd: 0.05
+
+judge: # the kit's own. No `efforts`: the kit leaves its level to the model's default
+  serves: claude-opus-5-5 # the name the kit asks for
+  model: openrouter/anthropic/claude-opus-5.5
+  fallback: openrouter/anthropic/claude-opus-5 # the kit's rule for a refusal
+  key: OPENROUTER_API_KEY
+  price: {input: 5, output: 25} # the fallback's; Opus 5.5 costs 4/20
+  keep_usd: 0.75 # of each run's cap, where the task has a judge: the harness cannot use it
+  extra_body: *vertex
