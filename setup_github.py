@@ -87,7 +87,8 @@ def main() -> None:
     gh("secret", "set", name, "--repo", a.runner, stdin=values[name])
     print(f"set the secret {name}")
 
-  old = [k["id"] for k in json.loads(gh("repo", "deploy-key", "list", "--repo", a.entry, "--json", "id,title")) if k["title"] == KEY_TITLE]
+  # Without any key, gh prints nothing at all.
+  old = [k["id"] for k in json.loads(gh("repo", "deploy-key", "list", "--repo", a.entry, "--json", "id,title") or "[]") if k["title"] == KEY_TITLE]
   have = {s["name"] for s in json.loads(gh("secret", "list", "--repo", a.runner, "--json", "name"))}
   if a.new_key or not old or "ENTRY_KEY" not in have:
     with tempfile.TemporaryDirectory() as folder:
