@@ -60,9 +60,15 @@ profiles:
     price_long: &haiku_long {over: 100000, input: 0.5, output: 2.5, cache_write: 0.625, cached: 0.05}
     efforts: [low, medium, high, xhigh, max]
     largest_call: 98000
-    switches: REASONING_EFFORT=high COMPACT_AT_TOKENS=80000 HARNESS_TOKEN_BUDGET=25000000
-    cap_usd: 0.4
-    credit: 3
+    # The whole credit was $3.13. Three runs with every part of the entry on cost
+    # $1.10 and all hit their cap of $0.40, so the rest of the credit pays for the
+    # small setting: one engineer, the file checks and one review.
+    switches: >-
+      REASONING_EFFORT=medium MAX_OUTPUT_TOKENS=12000 COMPACT_AT_TOKENS=60000
+      HARNESS_TOKEN_BUDGET=25000000 HARNESS_COST_BUDGET=480000
+      HARNESS_SURVEY=0 HARNESS_SECOND_OPINION=0 HARNESS_SWEEP=0 HARNESS_REVIEW_ROUNDS=1
+    cap_usd: 0.069
+    credit: 2 # what is left of it
     data_terms: &anthropic Anthropic's commercial terms, no training on API data without permission
     judge: # the same model, for want of the kit's own; every record names it
       serves: claude-haiku-5-5
@@ -71,7 +77,7 @@ profiles:
       price: *haiku
       price_long: *haiku_long
       data_terms: *anthropic
-      keep_usd: 0.1
+      keep_usd: 0.012 # the one judged run so far cost $0.008
   deepseek: # cheap, for development; not a model the competition accepts
     model_api: openai-compatible/deepseek-v4.1-flash-1214 # the version for agents
     model: openrouter/deepseek/deepseek-v4.1-flash-1214

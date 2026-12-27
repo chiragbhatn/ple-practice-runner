@@ -266,7 +266,8 @@ def make_entry(folder: pathlib.Path) -> pathlib.Path:
       "name: trial-entry\nmodel_api: google-cloud/gemini-4-neon\n"
       "serve: python {src}/serve.py\nenv: {A: '1'}\n")
   (folder / "settings.py").write_text("HARNESS_VISION = HARNESS_TRACE = REASONING_EFFORT = 1\n"
-                                      "COMPACT_AT_TOKENS = HARNESS_TOKEN_BUDGET = 1\n")
+                                      "COMPACT_AT_TOKENS = MAX_OUTPUT_TOKENS = HARNESS_TOKEN_BUDGET = HARNESS_COST_BUDGET = 1\n"
+                                      "HARNESS_SURVEY = HARNESS_SECOND_OPINION = HARNESS_SWEEP = HARNESS_REVIEW_ROUNDS = 1\n")
   (folder / "serve.py").write_text("")
   (folder / ".gitignore").write_text("__pycache__/\n")
   subprocess.run(["git", "init", "-q", str(folder)], check=True)
@@ -502,7 +503,7 @@ def haiku(claude, tmp_path_factory):
   cfg = config("http://127.0.0.1:9", claude.url)
   up, loop = cfg["profiles"]["haiku"], asyncio.new_event_loop()
   switches = dict(w.split("=") for w in up["switches"].split())
-  with proxied(cfg, "haiku", tmp_path_factory.mktemp("haiku"), switches, cap=up["cap_usd"], keep=up["judge"]["keep_usd"]) as c:
+  with proxied(cfg, "haiku", tmp_path_factory.mktemp("haiku"), switches, cap=0.4, keep=0.1) as c:
     for name, value in {**c.kit["env"], "MODEL_BASE_URL": c.url}.items():
       patch.setenv(name, value)
     patch.syspath_prepend(str(HERE.parent / "harness"))
@@ -525,6 +526,7 @@ def haiku(claude, tmp_path_factory):
 
 
 def test_haiku_keeps_its_thinking_until_the_entry_shortens_the_conversation(haiku):
+  effort = haiku.kit["sub_env"]["REASONING_EFFORT"]
   messages = [{"role": "system", "content": "An engineer."}, {"role": "user", "content": f"CALL A TOOL {SECRET}"}]
   for turn in range(5):
     reply = haiku.say(messages)
@@ -535,8 +537,8 @@ def test_haiku_keeps_its_thinking_until_the_entry_shortens_the_conversation(haik
           {"type": "text", "text": "a drawing, CALL A TOOL"}, {"type": "image_url", "image_url": {"url": PICTURE}}]})
   assert [(x.refused, x.dropped, x.key) for x in haiku.seen] == [("", 0, "sk-ant-upstream")] * 5
   for sent in (x.body for x in haiku.seen):
-    assert sent["model"] == "claude-haiku-5-5" and sent["max_tokens"] == 32000
-    assert sent["output_config"] == {"effort": "high"}
+    assert sent["model"] == "claude-haiku-5-5" and sent["max_tokens"] == 32000  # the proxy's own limit
+    assert sent["output_config"] == {"effort": effort}
     assert sent["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
     assert 2 <= json.dumps(sent).count('"cache_control"') <= 4
   text = json.dumps(haiku.seen[-1].body["messages"])
@@ -547,7 +549,7 @@ def test_haiku_keeps_its_thinking_until_the_entry_shortens_the_conversation(haik
   assert (haiku.seen[-1].refused, haiku.seen[-1].dropped) == ("", 4)  # all thinking after the change
   line = lines(haiku, 6)[-1]
   assert (line["who"], line["model"], line["dropped"]) == ("entry", "anthropic/claude-haiku-5-5", 4)
-  assert SECRET not in haiku.calls.read_text() and runner.spending(haiku.calls)["entry"]["efforts"] == {"high": 6}
+  assert SECRET not in haiku.calls.read_text() and runner.spending(haiku.calls)["entry"]["efforts"] == {effort: 6}
 
 
 def test_haiku_costs_what_the_price_list_says(haiku):
@@ -880,11 +882,14 @@ def test_run_resume_judge_collect(world, monkeypatch):
 
 def test_a_haiku_run_names_its_judge_and_ends_with_the_credit(world, claude, monkeypatch):
   haiku, task = ("--profile", "haiku", "--tasks"), "fire-test-validation-memo"  # graded by the judge
-  code, log = world("plan", *haiku, "plain")
-  assert code == 2 and "17 jobs may cost $6.80 together" in log and "jobs=" not in log  # more than the account holds
+  up = config("http://127.0.0.1:9", claude.url)["profiles"]["haiku"]
+  own, runs = dict(w.split("=") for w in up["switches"].split()), int(up["credit"] / up["cap_usd"] / 17) + 1
+  code, log = world("plan", *haiku, "plain", "--runs", str(runs))
+  assert code == 2 and f"{17 * runs} jobs may cost ${17 * runs * up['cap_usd']:.2f} together" in log  # more than the account holds
+  assert "jobs=" not in log
   assert world("plan", *haiku, "first")[0] == 0
   code, log = world("run", *haiku, task, "--set", "HARNESS_TRACE=1 REASONING_EFFORT=max")
-  assert code == 0 and "1 to do for at most $0.40" in log
+  assert code == 0 and f"1 to do for at most ${up['cap_usd']:.2f}" in log
   first = world.names()
   monkeypatch.setattr(claude, "empty", True)
   code, log = world("run", *haiku, "roof-deck-design,mv-conveyance-study")
@@ -898,7 +903,7 @@ def test_a_haiku_run_names_its_judge_and_ends_with_the_credit(world, claude, mon
   assert row[4:11] == ["0.75", "broken", "claude-haiku-5-5", "50000", "40000", "200", "0.0017"], row
   summary = json.loads((world.path / "c" / first[0] / "summary.json").read_text())
   assert summary["judge"] == "anthropic/claude-haiku-5-5" and summary["switches"] == {
-      "REASONING_EFFORT": "max", "COMPACT_AT_TOKENS": "80000", "HARNESS_TOKEN_BUDGET": "25000000", "HARNESS_TRACE": "1"}
+      **own, "REASONING_EFFORT": "max", "HARNESS_TRACE": "1"}
   assert "['HF_TOKEN', 'MODEL_API_KEY', 'MODEL_PROXY_KEY']" in (world.path / "c" / first[0] / "eval.log").read_text()
 
 

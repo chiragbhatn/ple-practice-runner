@@ -5,8 +5,9 @@ on the dataset at `a10b6d1`, one task at a time. Every result is saved as one
 encrypted file. The same script runs on any Linux machine with Docker and in a
 GitHub Actions workflow with one job per task.
 
-**State on 26 December 2026.** No real run has been done; section 6 says what
-only one can prove. The route in use is the profile `haiku`: Claude Haiku 5.5
+**State on 27 December 2026.** Runs on GitHub work: the three tasks of the set
+`first` took between 16 and 60 minutes each. No app task has been tried; section 6
+says what is still open. The route in use is the profile `haiku`: Claude Haiku 5.5
 from Anthropic itself, on prepaid credit, for the entry and for the judge. The
 other profiles are paid models on OpenRouter and are not used.
 
@@ -181,10 +182,9 @@ none (the 14 graded by rubric).
 - **Time on GitHub.** Six hours per job. The agent gets 250 minutes; 335 minutes in,
   the script stops the kit and still saves what exists. Such a run has no score.
 - **Memory on GitHub.** 16 GB, while the largest tasks may use 12 GB plus 4.25 GB.
-- **Never tested:** the kit and Harbor in Docker through this script, containers
-  reaching the proxy, stopping a run on Linux, the clean-up steps on GitHub, and
-  the providers themselves behind LiteLLM. For Claude a strict stand-in takes
-  Anthropic's place in the tests: it refuses what the documentation says is refused.
+- **Not seen in a real run yet:** an app task, stopping a run at its time limit, and
+  the providers behind OpenRouter. In the tests a strict stand-in takes Anthropic's
+  place: it refuses what the documentation says is refused.
 
 ## 7. Tests
 
