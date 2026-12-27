@@ -71,7 +71,7 @@ profiles:
       HARNESS_TOKEN_BUDGET=25000000 HARNESS_COST_BUDGET=800000
       HARNESS_SURVEY=0 HARNESS_SECOND_OPINION=0 HARNESS_SWEEP=0 HARNESS_REVIEW_ROUNDS=1
     cap_usd: 0.125 # the last call is booked as if nothing were cached
-    credit: &credit 1.86 # what is left of it
+    credit: &credit 1.09 # what is left of it
     data_terms: &anthropic Anthropic's commercial terms, no training on API data without permission
     judge: &haiku_judge # the same model, for want of the kit's own; every record names it
       serves: claude-haiku-5-5

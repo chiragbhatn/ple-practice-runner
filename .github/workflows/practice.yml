@@ -130,10 +130,12 @@ jobs:
           fi
           docker version --format 'Docker {{.Server.Version}}'
           echo "after: $(free /) GB on /, $(free /var/lib/docker) GB for Docker"
-      - name: Add swap for the profile whose model shares the memory
-        if: inputs.profile == 'small' && inputs.mode != 'judge'
+      # A task may take 12 GB and the entry 4, all that the machine has, and with
+      # the profile `small` the model needs its part too.
+      - name: Add swap
+        if: inputs.mode != 'judge'
         run: |
-          sudo fallocate -l 8G /more-swap
+          sudo fallocate -l 16G /more-swap
           sudo chmod 600 /more-swap
           sudo mkswap /more-swap > /dev/null
           sudo swapon /more-swap
@@ -171,6 +173,12 @@ jobs:
           TASK: ${{ matrix.job.task }}
           RUN: ${{ matrix.job.run }}
         run: |
+          # If the machine itself gives up, these lines show whether memory ran out.
+          while sleep 60; do
+            awk '/^(MemAvailable|SwapFree)/ {printf "%s %.1f GB  ", $1, $2 / 1048576} END {print ""}' /proc/meminfo
+          done &
+          lines=$!
+          trap 'kill "$lines"' EXIT
           # The deadline leaves time to encrypt and upload within the six hours.
           uv run run.py "$MODE" --entry entry --tasks "$TASK" --only-run "$RUN" --profile "$PROFILE" \
             --set "$SWITCHES" --agent-minutes "$AGENT_MINUTES" --tag "$TAG" --deadline-minutes 335 --again

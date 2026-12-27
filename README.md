@@ -202,7 +202,7 @@ a run. It needs the same secrets as `haiku`.
   the script stops the kit and still saves what exists. Such a run has no score.
 - **Memory on GitHub.** 16 GB, while the largest tasks may use 12 GB plus 4.25 GB.
   With the profile `small` the model needs about 6.5 GB more, by calculation, so the
-  workflow adds 8 GB of swap.
+  workflow adds 16 GB of swap.
 - **Not seen in a real run yet:** an app task, stopping a run at its time limit, the
   providers behind OpenRouter, and the profile `small`: its memory, its speed and its
   tool calls are known from documentation only. In the tests a strict stand-in takes Anthropic's
