@@ -61,14 +61,15 @@ profiles:
     efforts: [low, medium, high, xhigh, max]
     largest_call: 98000
     # The whole credit was $3.13. Three runs with every part of the entry on cost
-    # $1.10 and all hit their cap of $0.40, so the rest of the credit pays for the
-    # small setting: one engineer, the file checks and one review.
+    # $1.10 and all hit their cap of $0.40. The rest of the credit pays for a small
+    # setting: one engineer, the file checks and one review. At $0.05 a task it only
+    # read and wrote one draft (mean .06 instead of .17), so it now gets $0.09.
     switches: >-
-      REASONING_EFFORT=medium MAX_OUTPUT_TOKENS=12000 COMPACT_AT_TOKENS=60000
-      HARNESS_TOKEN_BUDGET=25000000 HARNESS_COST_BUDGET=480000
+      REASONING_EFFORT=medium MAX_OUTPUT_TOKENS=12000 COMPACT_AT_TOKENS=85000
+      HARNESS_TOKEN_BUDGET=25000000 HARNESS_COST_BUDGET=800000
       HARNESS_SURVEY=0 HARNESS_SECOND_OPINION=0 HARNESS_SWEEP=0 HARNESS_REVIEW_ROUNDS=1
-    cap_usd: 0.069
-    credit: 2 # what is left of it
+    cap_usd: 0.125 # the last call is booked as if nothing were cached
+    credit: 1.86 # what is left of it
     data_terms: &anthropic Anthropic's commercial terms, no training on API data without permission
     judge: # the same model, for want of the kit's own; every record names it
       serves: claude-haiku-5-5
