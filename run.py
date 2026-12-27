@@ -86,7 +86,7 @@ def load_config(path: pathlib.Path) -> dict:
       needed |= {"cached", "cache_write"}
     if not all(needed <= set(up.get(k) or {}) for k in ("price", *(["price_long"] if "price_long" in up else []))):
       raise Stop(f"config: {name} needs a price for {', '.join(sorted(needed))}, or the cap could not count")
-    if not judge and up["cap_usd"] <= judge_of(cfg, up)["keep_usd"]:
+    if not judge and "server" not in up and up["cap_usd"] <= judge_of(cfg, up)["keep_usd"]:
       raise Stop(f"config: the cap of {name} is no higher than the judge's part of it")
     # The kit records the name it is given, so that name has to be the truth.
     recorded = up["serves"] if judge else up["model_api"]
@@ -175,8 +175,9 @@ def config_name(cfg: dict, a: argparse.Namespace) -> str:
   """Names what a run depends on: the same name means the same conditions.
 
   The judge, prices and caps are left out: they do not change what the entry does.
+  So is the address of a model of our own, and a.switches has all the switches.
   """
-  other = ("cap_usd", "price", "price_long", "credit", "judge", "data_terms", "switches")  # a.switches has them all
+  other = ("cap_usd", "price", "price_long", "credit", "judge", "data_terms", "switches", "api_base")
   up = {k: v for k, v in cfg["profiles"][a.profile].items() if k not in other}
   what = [cfg["pins"], up, a.switches, a.agent_minutes, a.digest]
   text = json.dumps(what, sort_keys=True, default=str)
@@ -387,22 +388,110 @@ def end_process(process: subprocess.Popen) -> None:
       return
 
 
+def free_memory() -> float:
+  """What a new program could take without swapping, in GB of 2**30."""
+  text = pathlib.Path("/proc/meminfo").read_text(encoding="ascii")
+  return int(re.search(r"MemAvailable:\s+(\d+)", text)[1]) / 2**20
+
+
+def fetched(item: dict, folder: pathlib.Path) -> pathlib.Path:
+  """A file the config pins: downloaded unless it is there, and checked each time."""
+  path = folder / item["url"].rsplit("/", 1)[1]
+  if not path.exists():
+    part = folder / f"{path.name}.part"
+    quiet(["curl", "--fail", "--silent", "--location", "--retry", 3, "--speed-limit", 5_000_000, "--speed-time", 60,
+           "--output", part, item["url"]], f"downloading {path.name}")
+    part.replace(path)
+  with path.open("rb") as f:
+    found = hashlib.file_digest(f, "sha256").hexdigest()
+  if found != item["sha256"]:
+    path.unlink()
+    raise Stop(f"{path.name} is not the file that the config names")
+  return path
+
+
+def server_command(program: pathlib.Path, model: pathlib.Path, up: dict) -> list[str]:
+  port = up["api_base"].rsplit(":", 1)[1].removesuffix("/v1")
+  return [str(program), "--model", str(model), "--alias", served(up), "--host", "127.0.0.1", "--port", port,
+          *up["server"]["args"].split()]
+
+
+@contextlib.contextmanager
+def model_server(up: dict, a: argparse.Namespace, box: pathlib.Path, summary: dict):
+  """Runs the model of a profile with a `server` on this machine, for one run.
+
+  No container can reach it: the entry goes through the proxy, as always. Yields
+  what `evaluate` calls now and then: it stops the run if the model has ended.
+  """
+  own, folder = up.get("server"), a.work / "models"
+  if not own or a.mode == "judge":
+    yield lambda: None
+    return
+  say("  fetching and loading the model")
+  folder.mkdir(parents=True, exist_ok=True)
+  model, packed = fetched(own["model"], folder), fetched(own["program"], folder)
+  remove(folder / "program")
+  with tarfile.open(packed) as tar:
+    tar.extractall(folder / "program", filter="data")
+  program = next(iter((folder / "program").rglob("llama-server")), None)
+  if not program:
+    raise Stop(f"{packed.name} holds no llama-server")
+  before, end = free_memory(), time.time() + 900
+  with (box / "model.log").open("wb") as log:
+    server = subprocess.Popen(
+        server_command(program, model, up), cwd=program.parent, stdin=subprocess.DEVNULL,
+        env=clean_env(up["key"], LD_LIBRARY_PATH=str(program.parent)),  # it reads its key from there
+        stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+    )
+  try:
+    status = 0
+    while status != 200:  # 503 while it loads
+      time.sleep(1)
+      if server.poll() is not None or time.time() > end:
+        raise Stop("the model server did not start; see model.log")
+      with contextlib.suppress(Stop):
+        status = http_status(up["api_base"].removesuffix("/v1") + "/health", {})[0]
+    left = free_memory()
+    memory = summary["memory_gb"] = {"model": round(before - left, 1), "least_free": round(left, 1)}
+    say(f"  the model takes {before - left:.1f} GB of memory and leaves {left:.1f} GB")
+    if left < own["leave_gb"]:
+      raise Stop(f"the model does not fit beside a task: it leaves {left:.1f} GB, and {own['leave_gb']} are needed")
+
+    def watch() -> None:
+      memory["least_free"] = min(memory["least_free"], round(free_memory(), 1))
+      if server.poll() is not None:
+        raise Stop("the model server ended during the run; see model.log")
+
+    yield watch
+  finally:
+    end_process(server)
+
+
 def evaluate(kit: pathlib.Path, arguments: list, env: dict, box: pathlib.Path,
-             end: float | None) -> tuple[int, bool]:
-  """Runs a command of the kit; returns its exit code and whether time ran out."""
+             end: float | None, watch=lambda: None) -> tuple[int, bool]:
+  """Runs a command of the kit; returns its exit code and whether time ran out.
+
+  Every five seconds it calls `watch`, which can end the run with a `Stop`.
+  """
   with (box / "eval.log").open("ab") as log:
     process = subprocess.Popen(
         [str(c) for c in (kit_python(kit), *arguments)], cwd=kit, env=env, stdin=subprocess.DEVNULL,
         stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
     )
     try:
-      return process.wait(None if end is None else max(1, end - time.time())), False
-    except (subprocess.TimeoutExpired, KeyboardInterrupt) as why:
+      while True:
+        try:
+          return process.wait(5 if end is None else max(1, min(5, end - time.time()))), False
+        except subprocess.TimeoutExpired:
+          if end is not None and time.time() >= end:
+            raise
+          watch()
+    except (subprocess.TimeoutExpired, KeyboardInterrupt, Stop) as why:
       # The kit turns this signal into a tidy stop that removes its containers.
       process.terminate()
       with contextlib.suppress(subprocess.TimeoutExpired):
         process.wait(240)
-      if isinstance(why, KeyboardInterrupt):
+      if not isinstance(why, subprocess.TimeoutExpired):
         raise
       return process.poll() if process.poll() is not None else -1, True
     finally:
@@ -745,7 +834,8 @@ def allowance(cfg: dict, a: argparse.Namespace, job: dict) -> tuple[float, float
   """The most a job may spend in US$, and how much of it is the judge's alone."""
   up = cfg["profiles"][a.profile]
   keep = judge_of(cfg, up)["keep_usd"] if job["judged"] else 0
-  return (keep if a.mode == "judge" else up["cap_usd"]), keep
+  # A model on this machine costs nothing, so all such a run may spend is the judge's.
+  return (keep if a.mode == "judge" or "server" in up else up["cap_usd"]), keep
 
 
 def most_together(cfg: dict, a: argparse.Namespace, todo: list[dict]) -> float:
@@ -771,6 +861,7 @@ def entry_copy(entry: pathlib.Path, up: dict, switches: dict, dest: pathlib.Path
   if up["model_api"].startswith(OWN_SERVER):
     # The kit wants a public address here; --model-base-url leads to our proxy.
     host = "api.anthropic.com" if up["model"].startswith(CLAUDE) else "openrouter.ai/api"
+    host = "llm.example.org" if "server" in up else host  # a model on this machine has none
     new["model_base_url"] = f"https://{host}/v1"
   if switches:
     new["env"] = {**(old.get("env") or {}), **switches}
@@ -814,7 +905,8 @@ def one(cfg: dict, a: argparse.Namespace, kit: pathlib.Path, job: dict) -> bool:
     else:
       entry_copy(a.entry, up, a.switches, box / "entry")
       arguments = [box / "entry", "--tasks", job["task"], "--trials", 1, "--no-export", "--out", out]
-    with proxy(cfg, up, kit, box, a.port, *allowance(cfg, a, job)) as client:
+    with (model_server(up, a, box, summary) as watch,
+          proxy(cfg, up, kit, box, a.port, *allowance(cfg, a, job)) as client):
       if up["model_api"].startswith(OWN_SERVER):  # "A model you serve yourself", eval/README.md
         client["MODEL_API_KEY"] = client["MODEL_PROXY_KEY"]
         if a.mode == "run":
@@ -826,7 +918,7 @@ def one(cfg: dict, a: argparse.Namespace, kit: pathlib.Path, job: dict) -> bool:
         say(f"  {'judging' if a.mode == 'judge' else 'running'} (agent limit {a.agent_minutes} min)")
         env = clean_env("HF_TOKEN", **client)
         arguments = [HERE / "kit_launch.py", kit, a.agent_minutes * 60, cfg["pins"]["tasks"], *arguments]
-      code, late = evaluate(kit, arguments, env, box, a.end)
+      code, late = evaluate(kit, arguments, env, box, a.end, watch)
   except Stop as exc:
     note = str(exc)
   except KeyboardInterrupt:
@@ -910,6 +1002,9 @@ def ready(a: argparse.Namespace) -> dict:
     raise Stop(f"config: no profile {a.profile!r}, only {', '.join(cfg['profiles'])}")
   up, declared = cfg["profiles"][a.profile], declared_model(a.entry)
   a.switches = parse_switches([up.get("switches") or "", *a.set], a.entry)  # the last word counts
+  if "server" in up:  # one port above the proxy's, with a key for this start only
+    up["api_base"] = f"http://127.0.0.1:{a.port + 1}/v1"
+    os.environ[up["key"]] = secrets.token_hex(24)
   a.stand_in = ""
   if a.mode == "check":  # of the entry as it is: no switches, and the name it declares
     if not declared.startswith("google-cloud/"):
@@ -981,6 +1076,7 @@ def table_row(s: dict) -> dict:
       "" if s["measured"] else f"NOT MEASURED: {s['note'] or s['status']}",
       *(f"{who} stopped: {side['refused']}" for who, side in sides if side.get("refused")),
       "out of time" if s["out_of_time"] else "",
+      f"at least {s['memory_gb']['least_free']} GB of memory free" if s.get("memory_gb") else "",
       *(f"{who}'s effort {e}" for who, side in sides for e in side.get("efforts", ()) if " sent as " in e),
       *(f"{who}: {side[key]} calls {what}" for who, side in sides for key, what in counted.items() if side.get(key)),
   ]

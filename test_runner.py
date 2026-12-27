@@ -9,15 +9,18 @@ Stand-ins: the model providers (Provider, Claude), and for whole runs the kit
 (FAKE_EVAL). LITELLM_EXE names an installed litellm; without it, uv fetches it.
 """
 
+import argparse
 import asyncio
 import contextlib
 import datetime
+import hashlib
 import http.server
 import importlib
 import io
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import socket
@@ -244,9 +247,13 @@ def config(url: str, claude_url: str) -> dict:
 
 
 def free_port() -> int:
-  with socket.socket() as s:
-    s.bind(("127.0.0.1", 0))
-    return s.getsockname()[1]
+  """A port that is free, as is the one above it, below those that the system hands out by itself."""
+  for port in random.sample(range(20000, 32000, 2), 100):
+    with contextlib.suppress(OSError), socket.socket() as one, socket.socket() as other:
+      one.bind(("127.0.0.1", port))
+      other.bind(("127.0.0.1", port + 1))
+      return port
+  raise AssertionError("no free port")
 
 
 def installed_litellm(cfg, path, port):
@@ -494,16 +501,13 @@ TOOLS = [{"type": "function", "function": {"name": "bash", "description": "Runs 
     "type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}}]
 
 
-@pytest.fixture(scope="module")
-def haiku(claude, tmp_path_factory):
-  """The profile with its own switches and cap; `say` calls it as our entry does."""
-  patch = pytest.MonkeyPatch()
-  patch.setenv("ANTHROPIC_API_KEY", "sk-ant-upstream")
+@contextlib.contextmanager
+def speaking(cfg, profile, box, **money):
+  """The proxy for a profile with its own switches; `say` calls it as our entry does."""
+  patch, loop = pytest.MonkeyPatch(), asyncio.new_event_loop()
   patch.setattr(runner, "litellm_command", installed_litellm)
-  cfg = config("http://127.0.0.1:9", claude.url)
-  up, loop = cfg["profiles"]["haiku"], asyncio.new_event_loop()
-  switches = dict(w.split("=") for w in up["switches"].split())
-  with proxied(cfg, "haiku", tmp_path_factory.mktemp("haiku"), switches, cap=0.4, keep=0.1) as c:
+  switches = dict(w.split("=") for w in cfg["profiles"][profile]["switches"].split())
+  with proxied(cfg, profile, box, switches, **money) as c:
     for name, value in {**c.kit["env"], "MODEL_BASE_URL": c.url}.items():
       patch.setenv(name, value)
     patch.syspath_prepend(str(HERE.parent / "harness"))
@@ -516,13 +520,23 @@ def haiku(claude, tmp_path_factory):
           effort={"reasoning_effort": c.base.EFFORT}, token_limit="max_completion_tokens", messages=messages)
       return loop.run_until_complete(c.base.Agent.stream(agent, messages, tool_choice, 0))
 
-    c.say, c.seen = say, claude.seen
+    c.say = say
     yield c
     loop.run_until_complete(c.base.client.close())
   loop.close()
   patch.undo()
   for name in ("base_agent", "taskbridge"):
     sys.modules.pop(name, None)
+
+
+@pytest.fixture(scope="module")
+def haiku(claude, tmp_path_factory):
+  with pytest.MonkeyPatch.context() as patch:
+    patch.setenv("ANTHROPIC_API_KEY", "sk-ant-upstream")
+    cfg = config("http://127.0.0.1:9", claude.url)
+    with speaking(cfg, "haiku", tmp_path_factory.mktemp("haiku"), cap=0.4, keep=0.1) as c:
+      c.seen = claude.seen
+      yield c
 
 
 def test_haiku_keeps_its_thinking_until_the_entry_shortens_the_conversation(haiku):
@@ -1088,6 +1102,149 @@ def test_unexpected_error_shows_only_its_place(light, monkeypatch):
   assert code == 3 and re.search(r"stopped by ValueError at run.py:\d+", log)
 
 
+# ---- a model on the job's own machine ---------------------------------------
+
+LLAMA = '''
+"""Stands for llama-server: loads for a while, wants its key, thinks and calls a tool."""
+import argparse, http.server, json, os, pathlib, threading
+p = argparse.ArgumentParser()
+for name in ("model", "alias", "host", "port", "load-mode", "ctx-size", "parallel", "threads", "cache-ram", "temp",
+             "top-k", "repeat-penalty", "predict", "reasoning-budget"): p.add_argument("--" + name, required=True)
+for name in ("jinja", "cache-prompt"): p.add_argument("--" + name, action="store_true", required=True)
+a, key, looks = p.parse_args(), os.environ["LLAMA_API_KEY"], []
+assert pathlib.Path(a.model).read_bytes() == b"weights" and a.host == "127.0.0.1"
+print("TASK-SECRET-7f3a", sorted(k for k in os.environ if "KEY" in k or "TOKEN" in k or "PASS" in k), flush=True)
+USAGE = {"prompt_tokens": 3000, "completion_tokens": 100, "total_tokens": 3100, "prompt_tokens_details": {"cached_tokens": 2500}}
+CALL = {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": "ls"})}}
+class H(http.server.BaseHTTPRequestHandler):
+  def log_message(self, *x): pass
+  def send(self, status, body):
+    self.send_response(status)
+    self.send_header("Content-Type", "application/json" if status != 200 or body[:1] == "{" else "text/event-stream")
+    self.send_header("Content-Length", str(len(body)))
+    self.end_headers(); self.wfile.write(body.encode())
+  def do_GET(self):
+    looks.append(1)
+    if len(looks) < 3: return self.send(503, json.dumps({"error": {"code": 503, "message": "Loading model"}}))
+    if os.environ.get("FAKE_MODEL") == "dies": threading.Timer(1, os._exit, [9]).start()
+    self.send(200, json.dumps({"status": "ok"}))
+  def do_POST(self):
+    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+    with pathlib.Path(__file__).with_name("seen.jsonl").open("a") as f: f.write(json.dumps([self.path, body]) + "\\n")
+    if self.headers["Authorization"] != "Bearer " + key: return self.send(401, json.dumps({"error": {"message": "Invalid API Key"}}))
+    head = {"id": "x", "created": 1, "model": a.alias}
+    if not body.get("stream"):
+      message = {"role": "assistant", "content": "", "reasoning_content": "a thought", "tool_calls": [CALL]}
+      return self.send(200, json.dumps({**head, "object": "chat.completion", "usage": USAGE,
+          "choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}]}))
+    deltas = [({"role": "assistant", "content": None}, None), ({"reasoning_content": "a "}, None), ({"reasoning_content": "thought"}, None),
+              ({"tool_calls": [{"index": 0, **CALL}]}, None), ({}, "tool_calls")]
+    chunks = [{**head, "choices": [{"index": 0, "delta": d, "finish_reason": f}]} for d, f in deltas] + [{**head, "choices": [], "usage": USAGE}]
+    self.send(200, "".join("data: " + json.dumps({**c, "object": "chat.completion.chunk"}) + "\\n\\n" for c in chunks) + "data: [DONE]\\n\\n")
+http.server.ThreadingHTTPServer((a.host, int(a.port)), H).serve_forever()
+'''
+
+
+class Files(http.server.BaseHTTPRequestHandler):
+  log_message, send = Provider.log_message, Provider.send
+
+  def do_GET(self):
+    self.send(self.server.files[self.path], "application/octet-stream")
+
+
+@pytest.fixture
+def small(world, monkeypatch):
+  """`world`, where the profile `small` fetches its two files from here, the program a stand-in."""
+  packed, code, path, command = io.BytesIO(), LLAMA.encode(), world.path / "config.yaml", runner.server_command
+  with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+    member = tarfile.TarInfo("llama-b1/llama-server")
+    member.size = len(code)
+    tar.addfile(member, io.BytesIO(code))
+  with listening(Files) as here:
+    here.files = {"/llama.tar.gz": packed.getvalue(), "/model.gguf": b"weights"}
+    world.cfg = yaml.safe_load(path.read_text())
+    for part, name in (("program", "/llama.tar.gz"), ("model", "/model.gguf")):
+      world.cfg["profiles"]["small"]["server"][part] = {
+          "url": here.url + name, "sha256": hashlib.sha256(here.files[name]).hexdigest()}
+    path.write_text(yaml.safe_dump(world.cfg))
+    world.memory = [14.0, 8.0]  # free before the model is loaded, and from then on
+    monkeypatch.setattr(runner, "free_memory", lambda: world.memory.pop(0) if len(world.memory) > 1 else world.memory[0])
+    monkeypatch.setattr(runner, "server_command", lambda *a: [sys.executable, *command(*a)])
+    yield world
+
+
+def stopped(port: int) -> bool:
+  with socket.socket() as s:
+    return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def test_the_model_on_this_machine_costs_nothing_and_its_judge_little(small, claude, monkeypatch):
+  code, log = small("run", "--profile", "small", "--tasks", "fire-test-validation-memo")  # graded by the judge
+  assert code == 0 and "1 to do for at most $0.01" in log
+  plain = runner.allowance(small.cfg, argparse.Namespace(profile="small", mode="run"), {"judged": False})
+  assert plain == (0, 0)  # without a judge there is nothing to spend
+  assert "the model takes 6.0 GB of memory and leaves 8.0 GB" in log and stopped(int(small.work.name) + 1)
+  [asked] = map(json.loads, next(small.work.rglob("seen.jsonl")).read_text().splitlines())
+  assert asked[0] == "/v1/chat/completions" and asked[1]["max_completion_tokens"] == 32000
+  assert claude.seen[-1].body["model"] == "claude-haiku-5-5" and claude.seen[-1].refused == ""
+
+  monkeypatch.delenv("GITHUB_ACTIONS")
+  table = small("collect", "--out", small.path / "c")[1]
+  row = next(x for x in table.splitlines() if x.startswith("| small-")).split(" | ")
+  assert row[4:10] == ["0.75", "broken", "claude-haiku-5-5", "3000", "2500", "100"] and float(row[10]) == 0, row
+  assert float(row[11]) > 0 and "at least 8.0 GB of memory free" in row[14]
+  [name] = small.names()
+  summary = json.loads((small.path / "c" / name / "summary.json").read_text())
+  assert summary["cap_usd"] == 0.012 and summary["memory_gb"] == {"model": 6.0, "least_free": 8.0}
+  assert f"{SECRET} ['LLAMA_API_KEY']" in (small.path / "c" / name / "model.log").read_text()
+  assert "['HF_TOKEN', 'MODEL_API_KEY', 'MODEL_PROXY_KEY']" in (small.path / "c" / name / "eval.log").read_text()
+
+
+def test_thoughts_and_tool_calls_pass_between_the_entry_and_the_model(small, monkeypatch):
+  up, box = small.cfg["profiles"]["small"], small.path / "box"
+  up["api_base"] = f"http://127.0.0.1:{free_port()}/v1"
+  monkeypatch.setenv("LLAMA_API_KEY", "for-this-start")
+  box.mkdir()
+  with (runner.model_server(up, argparse.Namespace(work=small.work, mode="run"), box, {}) as watch,
+        speaking(small.cfg, "small", box, cap=0.012, keep=0.012) as c):
+    messages = [{"role": "system", "content": "An engineer."}, {"role": "user", "content": SECRET}]
+    for _ in range(2):
+      reply = c.say(messages)
+      assert (reply.finish, reply.reasoning, reply.usage.prompt_tokens) == ("tool_calls", "a thought", 3000)
+      messages += [reply.message(), {"role": "tool", "tool_call_id": reply.calls[0]["id"], "content": "a.txt"}]
+    watch()
+    spent = runner.spending(c.calls)["entry"]
+    assert (spent["calls"], spent["cost_usd"], spent["cached"], spent["shortened"]) == (2, 0, 5000, 0)
+    with pytest.raises(openai.PermissionDeniedError, match="this key serves lfm2.5-8b-a1b"):
+      ask(c, model="claude-haiku-5-5")  # the one that costs money
+  sent = json.loads(next(small.work.rglob("seen.jsonl")).read_text().splitlines()[-1])[1]
+  assert sent["model"] == "lfm2.5-8b-a1b" and sent["tools"] == TOOLS and sent["stream_options"] == {"include_usage": True}
+  assert sent["messages"][2]["reasoning_content"] == "a thought"
+  assert json.loads(sent["messages"][2]["tool_calls"][0]["function"]["arguments"]) == {"command": "ls"}
+
+
+def test_without_its_model_a_run_ends_and_says_so(small, light, monkeypatch):
+  words, port = ("run", "--profile", "small", "--tasks", "roof-deck-design"), int(small.work.name) + 1
+  small.memory = [9.0, 4.2]
+  code, log = small(*words)
+  why = "the model does not fit beside a task: it leaves 4.2 GB, and 5 are needed"
+  assert code == 1 and why in log and stopped(port)
+
+  small.memory = [8.0]
+  (small.work / "models" / "model.gguf").write_bytes(b"damaged")
+  code, log = small(*words)
+  assert code == 1 and "model.gguf is not the file that the config names" in log
+  monkeypatch.setenv("FAKE_MODEL", "dies")
+  monkeypatch.setenv("FAKE_MODE", "hang")
+  code, log = small(*words)  # with the model fetched anew
+  assert code == 1 and "the model server ended during the run" in log and stopped(port)
+
+  assert len(small.names()) == 3 and all(".unfinished-" in n for n in small.names())  # none of them counts
+  monkeypatch.delenv("GITHUB_ACTIONS")
+  assert f"NOT MEASURED: {why}" in small("collect", "--out", small.path / "c")[1]
+  assert not next((small.path / "c").glob("*/summary.json")).with_name("eval.log").exists()  # the kit never began
+
+
 # ---- settings, limits, workflow ---------------------------------------------
 
 
@@ -1250,6 +1407,9 @@ def test_workflow():
       if "HF_TOKEN" in step.get("env", {}):
         assert step["name"] == "Run the task"
   assert text.count("secrets.HF_TOKEN") == text.count("secrets.RESULTS_PASSPHRASE") == 1
+  keys = {name: {runner.judge_of(cfg, up)["key"], up["key"]} for name, up in cfg["profiles"].items()}
+  assert [n for n, k in keys.items() if "ANTHROPIC_API_KEY" in k] == ["haiku", "small"]  # as the workflow has them
+  assert text.count("""contains(fromJSON('["haiku", "small"]'), inputs.profile)""") == 2 and "secrets.LLAMA" not in text
 
 
 def test_setup_stores_only_the_keys_of_the_profile(tmp_path, monkeypatch, capsys):
@@ -1274,3 +1434,7 @@ def test_setup_stores_only_the_keys_of_the_profile(tmp_path, monkeypatch, capsys
       "hf_x", "sk-ant-x", ["ANTHROPIC_API_KEY", "HF_TOKEN", "RESULTS_PASSPHRASE"])
   assert len(sent["RESULTS_PASSPHRASE"]) == 64 and sent["RESULTS_PASSPHRASE"] in env.read_text()
   assert not any(value in said for value in sent.values())
+  sent.clear()
+  monkeypatch.setattr(sys, "argv", [*sys.argv, "--profile", "small"])  # its model's key is nobody's to give
+  setup_github.main()
+  assert sorted(sent) == ["ANTHROPIC_API_KEY", "HF_TOKEN", "RESULTS_PASSPHRASE"]

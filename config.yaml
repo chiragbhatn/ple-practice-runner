@@ -49,6 +49,8 @@ apps:
 #   switches: of the entry, for this model. --set can change each.
 #   data_terms: what the provider may do with prompts; needed except for OpenRouter
 #   judge: who grades the runs of this profile, in place of the judge below
+#   server: the model runs on the job's own machine, at no cost: the files to fetch
+#     and how to start it. There is no cap_usd then: only the judge can cost money.
 # Prices, levels and hosts: OpenRouter's public lists on 2026-12-26.
 profiles:
   haiku: # platform.claude.com/docs, 2026-12-26: pricing, prompt caching, preserved thinking
@@ -69,9 +71,9 @@ profiles:
       HARNESS_TOKEN_BUDGET=25000000 HARNESS_COST_BUDGET=800000
       HARNESS_SURVEY=0 HARNESS_SECOND_OPINION=0 HARNESS_SWEEP=0 HARNESS_REVIEW_ROUNDS=1
     cap_usd: 0.125 # the last call is booked as if nothing were cached
-    credit: 1.86 # what is left of it
+    credit: &credit 1.86 # what is left of it
     data_terms: &anthropic Anthropic's commercial terms, no training on API data without permission
-    judge: # the same model, for want of the kit's own; every record names it
+    judge: &haiku_judge # the same model, for want of the kit's own; every record names it
       serves: claude-haiku-5-5
       model: anthropic/claude-haiku-5-5
       key: ANTHROPIC_API_KEY
@@ -79,6 +81,39 @@ profiles:
       price_long: *haiku_long
       data_terms: *anthropic
       keep_usd: 0.012 # the one judged run so far cost $0.008
+  small: # free: an open model of 8.3B parameters, 1.5B of them active, on the job's own 4 CPUs
+    model_api: openai-compatible/lfm2.5-8b-a1b
+    model: openai/lfm2.5-8b-a1b # LiteLLM's word for a server that works like OpenAI's
+    key: LLAMA_API_KEY # not yours: run.py makes a new one at each start
+    price: {input: 0, output: 0, cached: 0}
+    credit: *credit # the judge's
+    data_terms: runs on this machine, only the judge's calls leave it
+    judge: *haiku_judge
+    switches: >-
+      COMPACT_AT_TOKENS=40000 MAX_OUTPUT_TOKENS=8000 HARNESS_VISION=0
+      HARNESS_SURVEY=0 HARNESS_SECOND_OPINION=0 HARNESS_SWEEP=0 HARNESS_REVIEW_ROUNDS=1
+    server:
+      program: # llama.cpp b13731 for CPUs; GitHub's API states this sha256
+        url: https://github.com/ggml-org/llama.cpp/releases/download/b13731/llama-b13731-bin-ubuntu-x64.tar.gz
+        sha256: c5bc6cea4854fb976cfe0c642f18802ed32f66dd6ba33f745b3f731beeb2d1db
+      model: # 5.2 GB
+        url: https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF/resolve/49c14831707011e64d70b2ebd8462ba08d608434/LFM2.5-8B-A1B-Q4_K_M.gguf
+        sha256: 4923ec14f06b968b74d663e5949867d2d9c3bf13a20b8be1a9f9af39989b2bb0
+      # Why 64K tokens of context: only 6 of the 24 layers keep a cache that grows with
+      # it, 12 KB a token, so 64K take 0.75 GB beside 4.8 GB of weights; 32K would save
+      # 0.4 GB. The entry shortens a conversation at 40,000 tokens: room for one more
+      # reply and tool output, and little enough that 4 CPUs should read it anew within
+      # the 15 minutes that the entry waits for a first word.
+      # Load mode `none` reads the weights into memory, so that they count as used.
+      # Temperature, top-k and repetition penalty are the model card's. The budget ends
+      # a thought that would fill the whole reply.
+      args: >-
+        --load-mode none --ctx-size 65536 --parallel 1 --threads 4 --jinja --cache-prompt --cache-ram 1024
+        --temp 0.2 --top-k 80 --repeat-penalty 1.05 --predict 8000 --reasoning-budget 4000
+      # What must be free once it is loaded. A task may take 4 to 12 GB and the entry 4;
+      # what they really take is not known, so the workflow adds swap and the table
+      # shows the least that was free.
+      leave_gb: 5
   deepseek: # cheap, for development; not a model the competition accepts
     model_api: openai-compatible/deepseek-v4.1-flash-1214 # the version for agents
     model: openrouter/deepseek/deepseek-v4.1-flash-1214

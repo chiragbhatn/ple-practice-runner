@@ -16,7 +16,7 @@ on:
       profile:
         description: profile in config.yaml
         type: choice
-        options: [haiku, deepseek, flash, hydrogen, final, hydrogen-flex, final-flex]
+        options: [haiku, small, deepseek, flash, hydrogen, final, hydrogen-flex, final-flex]
         default: haiku
       runs:
         description: runs per task
@@ -46,8 +46,9 @@ permissions:
   actions: read # to list and fetch earlier results
 
 concurrency:
-  # Two at once could both start the same task. A check starts none.
-  group: ${{ inputs.mode == 'check' && 'kit-check' || 'practice-run' }}
+  # Two at once could both start the same task. A check starts none, and the free
+  # profile has names of its own, so neither waits for the others.
+  group: ${{ inputs.mode == 'check' && 'kit-check' || inputs.profile == 'small' && 'practice-small' || 'practice-run' }}
 
 defaults:
   run:
@@ -129,6 +130,15 @@ jobs:
           fi
           docker version --format 'Docker {{.Server.Version}}'
           echo "after: $(free /) GB on /, $(free /var/lib/docker) GB for Docker"
+      - name: Add swap for the profile whose model shares the memory
+        if: inputs.profile == 'small' && inputs.mode != 'judge'
+        run: |
+          sudo fallocate -l 8G /more-swap
+          sudo chmod 600 /more-swap
+          sudo mkswap /more-swap > /dev/null
+          sudo swapon /more-swap
+          sudo sysctl vm.swappiness=1 # for need only, not to make room for cached files
+          free -g
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -155,8 +165,8 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           # Only the key that the chosen profile and its judge use.
-          ANTHROPIC_API_KEY: ${{ inputs.profile == 'haiku' && secrets.ANTHROPIC_API_KEY || '' }}
-          OPENROUTER_API_KEY: ${{ inputs.profile != 'haiku' && secrets.OPENROUTER_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ contains(fromJSON('["haiku", "small"]'), inputs.profile) && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ !contains(fromJSON('["haiku", "small"]'), inputs.profile) && secrets.OPENROUTER_API_KEY || '' }}
           RESULTS_PASSPHRASE: ${{ secrets.RESULTS_PASSPHRASE }}
           TASK: ${{ matrix.job.task }}
           RUN: ${{ matrix.job.run }}

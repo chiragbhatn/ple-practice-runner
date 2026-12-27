@@ -9,6 +9,7 @@ GitHub Actions workflow with one job per task.
 `first` took between 16 and 60 minutes each. No app task has been tried; section 6
 says what is still open. The route in use is the profile `haiku`: Claude Haiku 5.5
 from Anthropic itself, on prepaid credit, for the entry and for the judge. The
+profile `small` is a free model on the job's own machine and has not run yet. The
 other profiles are paid models on OpenRouter and are not used.
 
 | File | What it does |
@@ -76,7 +77,7 @@ uv run run.py check --env ../local.env --entry ../harness
 
 - `--tasks`: `first` (three to start with: plain checks, one graded by the judge,
   one design), `plain` (17), `apps` (12), `all`, ids or patterns.
-- `--profile`: `haiku` (the default), `deepseek`, `flash`, `hydrogen`, `final` (the
+- `--profile`: `haiku` (the default), `small` (free, see below), `deepseek`, `flash`, `hydrogen`, `final` (the
   model the entry declares), `hydrogen-flex`, `final-flex`.
 - `--set`: switches of the entry, `HARNESS_...`, `REASONING_EFFORT`,
   `COMPACT_AT_TOKENS` or `MAX_OUTPUT_TOKENS`. They come on top of the profile's own
@@ -114,6 +115,24 @@ or broken, who judged, tokens, cost, minutes, and remarks. `--into` fills the en
 `artifacts/` and warns if another model than the declared one made them; then check
 them with the kit's own `kit artifacts`. Hard limits show `-` for tasks that have
 none (the 14 graded by rubric).
+
+### The free profile `small`
+
+```
+gh workflow run practice.yml --repo OWNER/RUNNER -f profile=small -f tasks=first
+```
+
+llama.cpp runs the open model LFM2.5-8B-A1B on the job's own machine. The script
+fetches both at pinned versions, checks their hashes and starts the server at an
+address that no container can reach. The entry goes through our proxy as always, at
+price 0. Only the judge, Claude Haiku 5.5, can cost money, at most its `keep_usd`
+a run. It needs the same secrets as `haiku`.
+
+- If less than `leave_gb` of memory is free once the model is loaded, the run does not
+  begin, and the log and the summary say so. If the model's server ends during a run,
+  the run is stopped and does not count. The table shows the least that was free.
+- Its runs do not wait for those of the other profiles.
+- It is a weak model. Its scores say little about the entry with a strong one.
 
 ## 3. What is not exactly the official run
 
@@ -182,8 +201,11 @@ none (the 14 graded by rubric).
 - **Time on GitHub.** Six hours per job. The agent gets 250 minutes; 335 minutes in,
   the script stops the kit and still saves what exists. Such a run has no score.
 - **Memory on GitHub.** 16 GB, while the largest tasks may use 12 GB plus 4.25 GB.
-- **Not seen in a real run yet:** an app task, stopping a run at its time limit, and
-  the providers behind OpenRouter. In the tests a strict stand-in takes Anthropic's
+  With the profile `small` the model needs about 6.5 GB more, by calculation, so the
+  workflow adds 8 GB of swap.
+- **Not seen in a real run yet:** an app task, stopping a run at its time limit, the
+  providers behind OpenRouter, and the profile `small`: its memory, its speed and its
+  tool calls are known from documentation only. In the tests a strict stand-in takes Anthropic's
   place: it refuses what the documentation says is refused.
 
 ## 7. Tests

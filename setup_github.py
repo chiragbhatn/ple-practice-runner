@@ -72,7 +72,8 @@ def main() -> None:
   if a.profile not in cfg["profiles"]:
     raise SystemExit(f"stopped: no profile {a.profile!r}, only {', '.join(cfg['profiles'])}")
   up = cfg["profiles"][a.profile]
-  yours = list(dict.fromkeys(("HF_TOKEN", up["key"], run.judge_of(cfg, up)["key"])))
+  # A model on the job's own machine has a key that run.py makes.
+  yours = list(dict.fromkeys(["HF_TOKEN", *([] if "server" in up else [up["key"]]), run.judge_of(cfg, up)["key"]]))
   values = read_env(a.env)
   if missing := [name for name in yours if name not in values]:
     raise SystemExit(f"stopped: add a line {'=... and '.join(missing)}=... to {a.env}")
