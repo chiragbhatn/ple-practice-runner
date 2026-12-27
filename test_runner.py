@@ -894,6 +894,18 @@ def test_run_resume_judge_collect(world, monkeypatch):
   assert summary["switches"] == {"HARNESS_VISION": "0"} and summary["key_usage_usd"] == [1.25, 1.25]
 
 
+def test_a_busy_dataset_host_is_asked_again(monkeypatch):
+  answers, waits = [429, 503, 200, 401], []
+  monkeypatch.setenv("HF_TOKEN", "hf_x")
+  monkeypatch.setattr(runner, "http_status", lambda *_: (answers.pop(0), b""))
+  monkeypatch.setattr(runner.time, "sleep", waits.append)
+  runner.check_dataset("c" * 40)
+  assert answers == [401] and len(waits) == 2
+  with pytest.raises(runner.Stop, match="accept its terms"):  # a refusal is final
+    runner.check_dataset("c" * 40)
+  assert len(waits) == 2
+
+
 def test_a_haiku_run_names_its_judge_and_ends_with_the_credit(world, claude, monkeypatch):
   haiku, task = ("--profile", "haiku", "--tasks"), "fire-test-validation-memo"  # graded by the judge
   up = config("http://127.0.0.1:9", claude.url)["profiles"]["haiku"]

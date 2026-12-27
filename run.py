@@ -399,8 +399,10 @@ def fetched(item: dict, folder: pathlib.Path) -> pathlib.Path:
   path = folder / item["url"].rsplit("/", 1)[1]
   if not path.exists():
     part = folder / f"{path.name}.part"
-    quiet(["curl", "--fail", "--silent", "--location", "--retry", 3, "--speed-limit", 5_000_000, "--speed-time", 60,
-           "--output", part, item["url"]], f"downloading {path.name}")
+    # Jobs that start together can meet a host's rate limit.
+    patience = ["--retry", 5, "--retry-delay", 45, "--retry-all-errors", "--speed-limit", 5_000_000, "--speed-time", 60]
+    quiet(["curl", "--fail", "--silent", "--location", *patience, "--output", part, item["url"]],
+          f"downloading {path.name}")
     part.replace(path)
   with path.open("rb") as f:
     found = hashlib.file_digest(f, "sha256").hexdigest()
@@ -579,10 +581,20 @@ def preflight(cfg: dict, up: dict, tasks: list[str]) -> None:
   need = cfg["disk_gb"]["apps" if set(tasks) & set(cfg["apps"]) else "plain"]
   if free < need:
     say(f"warning: these tasks may need about {need} GB")
-  status, _ = http_status(
-      f"https://huggingface.co/datasets/{DATASET}/resolve/{cfg['pins']['tasks']}/release.json",
-      {"Authorization": f"Bearer {os.environ['HF_TOKEN']}"},
-  )
+  check_dataset(cfg["pins"]["tasks"])
+
+
+def check_dataset(commit: str) -> None:
+  """Raises Stop unless the token opens the dataset."""
+  url = f"https://huggingface.co/datasets/{DATASET}/resolve/{commit}/release.json"
+  for wait in (20, 60, 120, 0):  # jobs that start together can meet its rate limit
+    status, _ = http_status(url, {"Authorization": f"Bearer {os.environ['HF_TOKEN']}"})
+    busy = status == 429 or status >= 500
+    if not busy or not wait:
+      break
+    time.sleep(wait)
+  if busy:
+    raise Stop(f"Hugging Face is busy (HTTP {status}): try again later")
   if status >= 400:
     raise Stop(f"Hugging Face refused the dataset (HTTP {status}): accept its terms, check HF_TOKEN")
 

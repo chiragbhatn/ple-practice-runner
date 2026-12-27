@@ -46,9 +46,9 @@ permissions:
   actions: read # to list and fetch earlier results
 
 concurrency:
-  # Two at once could both start the same task. A check starts none, and the free
-  # profile has names of its own, so neither waits for the others.
-  group: ${{ inputs.mode == 'check' && 'kit-check' || inputs.profile == 'small' && 'practice-small' || 'practice-run' }}
+  # Two at once could both start the same task, unless their settings differ. A
+  # check starts none. `credit` in config.yaml knows of one start only.
+  group: ${{ inputs.mode == 'check' && 'kit-check' || format('practice-run {0} {1}', inputs.profile, inputs.switches) }}
 
 defaults:
   run:
