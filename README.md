@@ -5,12 +5,12 @@ on the dataset at `a10b6d1`, one task at a time. Every result is saved as one
 encrypted file. The same script runs on any Linux machine with Docker and in a
 GitHub Actions workflow with one job per task.
 
-**State on 27 December 2026.** Runs on GitHub work: the three tasks of the set
-`first` took between 16 and 60 minutes each. No app task has been tried; section 6
-says what is still open. The route in use is the profile `haiku`: Claude Haiku 5.5
-from Anthropic itself, on prepaid credit, for the entry and for the judge. The
-profile `small` is a free model on the job's own machine and has not run yet. The
-other profiles are paid models on OpenRouter and are not used.
+**State on 27 December 2026.** Runs on GitHub work, also for the app tasks with their
+images of 17 GB. The route in use is the profile `haiku`: Claude Haiku 5.5 from
+Anthropic itself, on prepaid credit, for the entry and for the judge. As it is
+configured, a run costs at most 12.5 cents and takes about 10 minutes, and 20 more
+for an app task. The profile `small` is a free model on the job's own machine. The
+other profiles are paid models on OpenRouter and have not run.
 
 | File | What it does |
 |---|---|
@@ -132,7 +132,9 @@ a run. It needs the same secrets as `haiku`.
   begin, and the log and the summary say so. If the model's server ends during a run,
   the run is stopped and does not count. The table shows the least that was free.
 - Its runs do not wait for those of the other profiles.
-- It is a weak model. Its scores say little about the entry with a strong one.
+- It is a weak model, and slow on four CPUs: six calls took 14 minutes. It often writes
+  a tool call as text, which runs nothing. Its scores say little about the entry with
+  a strong model, but it shows what the entry does when a model gets things wrong.
 
 ## 3. What is not exactly the official run
 
@@ -196,17 +198,17 @@ a run. It needs the same secrets as `haiku`.
 
 - **Disk on GitHub.** The app tasks need images of about 17 GB each, and GitHub
   promises 14 GB. The workflow deletes unused toolsets and moves Docker to the
-  second disk if there is one, then prints what is free. Whether that is enough is
-  unknown. If an image does not fit, the run fails before any model call.
+  second disk if there is one, then prints what is free. The machines we got had
+  more than 110 GB left, so every image fitted.
 - **Time on GitHub.** Six hours per job. The agent gets 250 minutes; 335 minutes in,
   the script stops the kit and still saves what exists. Such a run has no score.
-- **Memory on GitHub.** 16 GB, while the largest tasks may use 12 GB plus 4.25 GB.
-  With the profile `small` the model needs about 6.5 GB more, by calculation, so the
-  workflow adds 16 GB of swap.
-- **Not seen in a real run yet:** an app task, stopping a run at its time limit, the
-  providers behind OpenRouter, and the profile `small`: its memory, its speed and its
-  tool calls are known from documentation only. In the tests a strict stand-in takes Anthropic's
-  place: it refuses what the documentation says is refused.
+- **Memory on GitHub.** 16 GB, while the largest tasks may use 12 GB plus 4.25 GB, and
+  the model of the profile `small` needs more. The first app task lost its machine
+  after half an hour. Since then the workflow adds 16 GB of swap and prints the free
+  memory every minute, and it has not happened again.
+- **Not seen in a real run yet:** stopping a run at its time limit, and the providers
+  behind OpenRouter. In the tests a strict stand-in takes Anthropic's place: it refuses
+  what the documentation says is refused.
 
 ## 7. Tests
 
