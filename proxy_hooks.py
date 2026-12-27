@@ -212,9 +212,11 @@ class Meter(custom_logger.CustomLogger):
     wanted, tokens = int(data.get(name) or MOST_OUTPUT), most_tokens(data, rule["model"].startswith(CLAUDE))
     if (most := rule.get("largest_call")) and tokens > most:
       self.write(who=who, status="too long", input=tokens)
+      # In the words at which each shortens its prompt by itself: the entry, and a task's grader.
+      why = (f"This model's maximum context length is {most} tokens. However, you requested {tokens + wanted}"
+             f" tokens ({tokens} in the messages, {wanted} in the completion).")
       raise HTTPException(400, {"error": (
-          f"This model's maximum context length is {most} tokens. However, you requested {tokens + wanted}"
-          f" tokens ({tokens} in the messages, {wanted} in the completion).")})
+          f"prompt is too long: {tokens} tokens > {most} maximum" if who == "judge" else why)})
     price = price_for(rule, tokens)
     inputs = tokens * max(price["input"], price.get("cache_write", 0)) / 1e6
     while True:

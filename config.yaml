@@ -48,7 +48,8 @@ apps:
 #   largest_call: a longer prompt of the entry is sent back, to be shortened
 #   switches: of the entry, for this model. --set can change each.
 #   data_terms: what the provider may do with prompts; needed except for OpenRouter
-#   judge: who grades the runs of this profile, in place of the judge below
+#   judge: who grades the runs of this profile, in place of the judge below. `again`
+#     holds what is different when a saved run is graded again.
 #   server: the model runs on the job's own machine, at no cost: the files to fetch
 #     and how to start it. There is no cap_usd then: only the judge can cost money.
 # Prices, levels and hosts: OpenRouter's public lists on 2026-12-26.
@@ -71,7 +72,7 @@ profiles:
       HARNESS_TOKEN_BUDGET=25000000 HARNESS_COST_BUDGET=800000
       HARNESS_SURVEY=0 HARNESS_SECOND_OPINION=0 HARNESS_SWEEP=0 HARNESS_REVIEW_ROUNDS=1
     cap_usd: 0.125 # the last call is booked as if nothing were cached
-    credit: &credit 0.40 # what is left of it
+    credit: &credit 0.06 # what is left of it: too little for one more run, enough to grade two
     data_terms: &anthropic Anthropic's commercial terms, no training on API data without permission
     judge: &haiku_judge # the same model, for want of the kit's own; every record names it
       serves: claude-haiku-5-5
@@ -81,6 +82,12 @@ profiles:
       price_long: *haiku_long
       data_terms: *anthropic
       keep_usd: 0.012 # the one judged run so far cost $0.008
+      # For grading a saved run (`run.py judge`), such as one whose judge the cap stopped:
+      # more money, and a prompt over so many estimated tokens is refused in the words at
+      # which the tasks' graders cut their longest text and ask again; the grade then says
+      # what was cut. The estimate is too low for dumps of data: 62,000 can really be
+      # 100,000, and beyond that every token costs five times as much.
+      again: {keep_usd: 0.03, largest_call: 62000}
   small: # free: an open model of 8.3B parameters, 1.5B of them active, on the job's own 4 CPUs
     model_api: openai-compatible/lfm2.5-8b-a1b
     model: openai/lfm2.5-8b-a1b # LiteLLM's word for a server that works like OpenAI's

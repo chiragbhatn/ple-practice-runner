@@ -243,6 +243,8 @@ def config(url: str, claude_url: str) -> dict:
   for up in cfg["profiles"].values():
     for side in (up, runner.judge_of(cfg, up)):
       side["api_base"] = claude_url if side["model"].startswith("anthropic/") else url
+    if "credit" in up:
+      up["credit"] = 1.0  # the tests have their own: the real one runs out
   return cfg
 
 
@@ -669,6 +671,33 @@ def test_a_call_waits_for_the_real_cost_of_those_under_way(meter):
 
   asyncio.run(go())
   assert 0.99 < meter.spent <= 1.0
+
+
+def test_a_prompt_that_is_too_long_is_refused_in_words_its_sender_understands(meter):
+  long = {"messages": [{"role": "user", "content": "word " * 1000}], "max_tokens": 100}
+  said = {}
+  for who in ("entry", "judge"):
+    meter.rules[who]["largest_call"] = 1000
+    with pytest.raises(Exception) as refused:
+      asyncio.run(meter.book(who, dict(long)))
+    code, detail = refused.value.args
+    assert code == 400 and not meter.booked and not meter.spent
+    said[who] = detail["error"]
+  # What the tasks' graders look for before they cut their longest text and ask again.
+  tokens, most = map(int, re.search(r"prompt is too long: (\d+) tokens > (\d+) maximum", said["judge"]).groups())
+  assert tokens > most == 1000
+  assert "maximum context length is 1000 tokens" in said["entry"] and "prompt is too long" not in said["entry"]
+
+
+def test_grading_a_saved_run_has_limits_of_its_own():
+  cfg = runner.load_config(HERE / "config.yaml")
+  up, job = cfg["profiles"]["haiku"], {"judged": True}
+  first, again = runner.judge_of(cfg, up), runner.judge_of(cfg, up, again=True)
+  assert "largest_call" not in first and again["largest_call"] < up["price_long"]["over"]
+  assert {k: v for k, v in again.items() if k not in ("keep_usd", "largest_call")} == {
+      k: v for k, v in first.items() if k != "keep_usd"}
+  most = {mode: runner.allowance(cfg, types.SimpleNamespace(profile="haiku", mode=mode), job) for mode in ("run", "judge")}
+  assert most["run"] == (up["cap_usd"], first["keep_usd"]) and most["judge"] == (again["keep_usd"],) * 2
 
 
 def test_calls_at_once_near_the_cap_take_turns(meter):

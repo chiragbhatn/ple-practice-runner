@@ -153,6 +153,8 @@ a run. It needs the same secrets as `haiku`.
 - Claude may leave out earlier thinking once the entry has shortened the
   conversation. The table says in how many calls.
 - Near the spending cap, calls go out with a lower output limit. The table says so.
+- When a saved run is graded again in the profile `haiku`, the judge gets very long
+  texts cut to a size with the normal price. The grader's result says what was cut.
 
 ## 4. Money
 

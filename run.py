@@ -95,9 +95,13 @@ def load_config(path: pathlib.Path) -> dict:
   return cfg
 
 
-def judge_of(cfg: dict, up: dict) -> dict:
-  """Who grades the runs of a profile: its own judge, or the one for all."""
-  return up.get("judge") or cfg["judge"]
+def judge_of(cfg: dict, up: dict, again: bool = False) -> dict:
+  """Who grades the runs of a profile: its own judge, or the one for all.
+
+  With `again`, under the limits that hold for grading a saved run.
+  """
+  judge = up.get("judge") or cfg["judge"]
+  return {**judge, **judge.get("again", {})} if again else judge
 
 
 def same_model(recorded: str, route: str) -> bool:
@@ -845,7 +849,7 @@ def jobs(cfg: dict, a: argparse.Namespace, kit: pathlib.Path) -> list[dict]:
 def allowance(cfg: dict, a: argparse.Namespace, job: dict) -> tuple[float, float]:
   """The most a job may spend in US$, and how much of it is the judge's alone."""
   up = cfg["profiles"][a.profile]
-  keep = judge_of(cfg, up)["keep_usd"] if job["judged"] else 0
+  keep = judge_of(cfg, up, a.mode == "judge")["keep_usd"] if job["judged"] else 0
   # A model on this machine costs nothing, so all such a run may spend is the judge's.
   return (keep if a.mode == "judge" or "server" in up else up["cap_usd"]), keep
 
@@ -885,7 +889,7 @@ def one(cfg: dict, a: argparse.Namespace, kit: pathlib.Path, job: dict) -> bool:
   """Runs or judges one task and leaves one encrypted bundle. True if finished."""
   box, started, up = a.work / "runs" / job["name"], time.time(), cfg["profiles"][a.profile]
   late_grade = ".ungraded-" in (job["source"] or "")  # its grade completes the run itself
-  judge = judge_of(cfg, up)
+  judge = judge_of(cfg, up, a.mode == "judge")
   remove(box)
   box.mkdir(parents=True, mode=0o700)
   summary = {
@@ -918,7 +922,7 @@ def one(cfg: dict, a: argparse.Namespace, kit: pathlib.Path, job: dict) -> bool:
       entry_copy(a.entry, up, a.switches, box / "entry")
       arguments = [box / "entry", "--tasks", job["task"], "--trials", 1, "--no-export", "--out", out]
     with (model_server(up, a, box, summary) as watch,
-          proxy(cfg, up, kit, box, a.port, *allowance(cfg, a, job)) as client):
+          proxy(cfg, {**up, "judge": judge}, kit, box, a.port, *allowance(cfg, a, job)) as client):
       if up["model_api"].startswith(OWN_SERVER):  # "A model you serve yourself", eval/README.md
         client["MODEL_API_KEY"] = client["MODEL_PROXY_KEY"]
         if a.mode == "run":
